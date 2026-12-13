@@ -1,0 +1,656 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>QIVO — Your Time, Our Commitment</title>
+<link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+<script src="https://cdn.tailwindcss.com/3.4.17"></script>
+<script>
+  tailwind.config = { theme: { extend: {
+    fontFamily: { sans: ['"Be Vietnam Pro"', 'system-ui', 'sans-serif'] },
+    colors: {
+      brand: { 900: '#0B3D33', 700: '#0F5C4C', 600: '#16705C', 500: '#1E8C6E', 200: '#B9DDD0', 100: '#E3F1EC', 50: '#F3F9F7' },
+      ink: '#1B2B27'
+    }
+  } } };
+</script>
+<style>
+  :root { box-sizing: border-box; padding-top: env(safe-area-inset-top, 0px); padding-bottom: env(safe-area-inset-bottom, 0px); }
+  body { font-family: "Be Vietnam Pro", system-ui, sans-serif; }
+  *:focus-visible { outline: 2px solid #1E8C6E; outline-offset: 2px; }
+  @keyframes rise { from { opacity: 0; transform: translateY(12px); } to { opacity: 1; transform: none; } }
+  .rise { animation: rise .6s cubic-bezier(.2,.7,.2,1) both; }
+  @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+</style>
+</head>
+<body class="bg-white text-ink antialiased">
+<div id="root"></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.3.1/umd/react.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.3.1/umd/react-dom.production.min.js"></script>
+<script>
+const h = React.createElement;
+const { useState, useEffect } = React;
+
+/* ---------- Hằng số theo báo cáo ---------- */
+const KEY = 'qivo-demo-v10', DAY = 864e5, HOUR = 36e5;
+const COMMISSION = 0.3, HOURLY_PAY = 35000, TRAVEL_PAY = 10000;   // CTV 35.000đ/giờ + 10.000đ đi lại; hoa hồng 30%
+const STAFF_PASS = 'admin123';                                    // mật khẩu demo cho nhân sự nội bộ
+
+const CATS = {
+  concert: { label: 'Concert & Events', desc: 'Xếp chỗ concert, sự kiện, vé giới hạn.' },
+  restaurant: { label: 'Restaurant Queue', desc: 'Giữ chỗ xếp hàng quán ăn, nhà hàng đông khách.' },
+  limited: { label: 'Limited Edition Shopping', desc: 'Săn sản phẩm ra mắt, hàng số lượng có hạn.' },
+  other: { label: 'Other Queue Services', desc: 'Ngân hàng, hành chính và các việc cần xếp hàng khác.' }
+};
+
+// Trạng thái theo Bảng 5.2 của báo cáo
+const STATUS = {
+  pending: 'Chờ thanh toán', paid: 'Đã thanh toán', accepted: 'Đã phân công', progress: 'Đang thực hiện',
+  delivered: 'Đã bàn giao', completed: 'Hoàn thành', incident: 'Đang xử lý sự cố', cancelled: 'Đã hủy'
+};
+const FLOW = ['pending', 'paid', 'accepted', 'progress', 'delivered', 'completed'];
+const FLOW_LABELS = ['Chờ thanh toán', 'Đã thanh toán', 'Đã phân công', 'Đang thực hiện', 'Đã bàn giao', 'Hoàn thành'];
+const TONE = {
+  pending: 'bg-amber-100 text-amber-800', paid: 'bg-violet-100 text-violet-800', accepted: 'bg-sky-100 text-sky-800',
+  progress: 'bg-brand-100 text-brand-700', delivered: 'bg-teal-100 text-teal-800', completed: 'bg-emerald-100 text-emerald-800',
+  incident: 'bg-red-100 text-red-700', cancelled: 'bg-slate-200 text-slate-600'
+};
+const ROLE_TABS = [['customer', 'Khách hàng'], ['partner', 'Cộng tác viên'], ['coord', 'Điều phối viên'], ['finance', 'Phụ trách tài chính']];
+const CANCEL_REASONS = ['Đổi ý, không còn nhu cầu', 'Đặt nhầm thông tin', 'Thời gian không còn phù hợp', 'Giá không phù hợp', 'Khác'];
+const RELEASE_REASONS = ['Có việc đột xuất không thể đến', 'Không liên lạc được với khách', 'Điểm bán đóng cửa hoặc hết hàng', 'Gặp sự cố sức khỏe hoặc đi lại', 'Khác'];
+
+const P = {
+  check: 'M20 6 9 17l-5-5',
+  clock: 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zM12 7v5l3 2',
+  arrow: 'M5 12h14M13 6l6 6-6 6',
+  logout: 'M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9',
+  pin: 'M12 21s-7-6.2-7-11a7 7 0 0 1 14 0c0 4.8-7 11-7 11zM12 12a2 2 0 1 0 0-4 2 2 0 0 0 0 4z'
+};
+
+/* ---------- Tiện ích ---------- */
+const fmt = n => n.toLocaleString('vi-VN') + ' VNĐ';
+const when = t => new Date(t).toLocaleString('vi-VN', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+const calc = (cat, hours) => { const payout = HOURLY_PAY * hours + TRAVEL_PAY; const fee = Math.ceil(payout / (1 - COMMISSION) / 1000) * 1000; return { fee, payout, qivo: fee - payout }; };
+const newest = arr => [...arr].sort((a, b) => b.created - a.created);
+const toLocalInput = d => { const p = n => String(n).padStart(2, '0'); return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + 'T' + p(d.getHours()) + ':' + p(d.getMinutes()); };
+const nowLocal = () => toLocalInput(new Date());
+const defaultStart = () => { const d = new Date(Date.now() + DAY); d.setHours(9, 0, 0, 0); return toLocalInput(d); };
+const isValidName = s => /^\p{L}+(\s+\p{L}+)+$/u.test(s.trim());
+const titleName = s => s.trim().replace(/\s+/g, ' ').toLowerCase().replace(/(^|\s)(\S)/gu, (m, a, b) => a + b.toUpperCase());
+
+/* ---------- Dữ liệu mẫu ---------- */
+const seed = () => {
+  const now = Date.now();
+  const HO = ['Nguyễn', 'Trần', 'Lê', 'Phạm', 'Hoàng', 'Huỳnh', 'Phan', 'Vũ', 'Võ', 'Đặng', 'Bùi', 'Đỗ', 'Hồ', 'Ngô', 'Dương', 'Lý'];
+  const DEM = ['Văn', 'Thị', 'Minh', 'Thu', 'Gia', 'Ngọc', 'Đức', 'Thanh', 'Quỳnh', 'Hoàng'];
+  const TEN = ['Anh', 'Bảo', 'Châu', 'Dũng', 'Hà', 'Khang', 'Linh', 'Minh', 'Nam', 'Phương', 'Quân', 'Trang', 'Vy', 'Tâm', 'Hoàn', 'Tuấn'];
+  const CUSTS = ['Nguyễn Thảo Vy', ...Array.from({ length: 39 }, (_, i) => HO[i % 16] + ' ' + DEM[(i * 3) % 10] + ' ' + TEN[(i * 7 + Math.floor(i / 16)) % 16])];
+  const PARTS = ['Lê Quốc Bảo', 'Trần Thu Hà', 'Đặng Hoàn', ...Array.from({ length: 7 }, (_, i) => HO[(i + 5) % 16] + ' ' + DEM[(i * 7 + 2) % 10] + ' ' + TEN[(i * 5 + 3) % 16])];
+  const LOCS = ['Nhà hát Hòa Bình, Quận 10', 'Cửa hàng sneaker, Quận 1', 'Trung tâm thương mại Crescent Mall, Quận 7', 'Sân vận động Quân khu 7, Tân Bình', 'Cửa hàng merchandise Aeon Mall Tân Phú', 'Phòng công chứng, Quận 3', 'Chi nhánh ngân hàng, Quận 1', 'Nhà thi đấu Phú Thọ, Quận 11', 'Cửa hàng Pop Mart, Quận 1', 'Trung tâm hội nghị Thủ Đức'];
+  const NOTES = ['Đứng gần cửa vào', 'Size 42', 'Bàn 2 người', 'Mua 1 sản phẩm mỗi người', 'Không nhận hàng thay', '', 'Ưu tiên xếp sớm'];
+  const CANCEL = ['Đổi ý, không còn nhu cầu', 'Đặt nhầm thông tin', 'Thời gian không còn phù hợp', 'Giá không phù hợp'];
+  const users = [
+    ...CUSTS.map((name, i) => ({ id: 'c' + (i + 1), role: 'customer', name })),
+    ...PARTS.map((name, i) => ({ id: 'p' + (i + 1), role: 'partner', name })),
+    { id: 'd1', role: 'coord', name: 'Nguyễn Minh Đạt' },
+    { id: 'f1', role: 'finance', name: 'Lâm Thảo Nhi' }
+  ];
+  const cats = Object.keys(CATS);
+  const orders = Array.from({ length: 420 }, (_, i) => {
+    const cat = cats[i % 4];
+    const hours = 1 + (i % 4);
+    const startH = -720 + ((i * 131) % 960);
+    const start = now + startH * HOUR;
+    let status;
+    if (i % 9 === 8) status = 'cancelled';
+    else if (startH < -2) status = i % 25 === 5 ? 'incident' : (i % 7 === 0 ? 'delivered' : 'completed');
+    else if (startH <= 6) status = i % 3 === 0 ? 'paid' : (i % 2 ? 'progress' : 'accepted');
+    else status = i % 3 === 0 ? 'pending' : 'paid';
+    const partnerId = ['pending', 'paid', 'cancelled'].includes(status) ? null : 'p' + (1 + (i % 10));
+    const o = { id: 'QV-' + (1001 + i), cat, hours, loc: LOCS[i % LOCS.length], note: NOTES[i % NOTES.length], status, partnerId, customerId: 'c' + (1 + (i % 40)), start, created: start - (2 + (i % 6)) * HOUR, ...calc(cat, hours) };
+    if (status === 'cancelled') o.cancelReason = CANCEL[i % 4];
+    return o;
+  });
+  return { session: null, users, orders };
+};
+const load = () => { try { const s = JSON.parse(localStorage.getItem(KEY)); if (s && Array.isArray(s.orders)) return s; } catch (e) {} return seed(); };
+const save = db => { try { localStorage.setItem(KEY, JSON.stringify(db)); } catch (e) {} };
+
+/* ---------- Thành phần giao diện ---------- */
+const Icon = ({ n, size = 18 }) => h('svg', { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': 'true' }, h('path', { d: P[n] }));
+const Btn = ({ v = 'solid', className = '', ...rest }) => {
+  const tone = {
+    solid: 'bg-brand-700 text-white hover:bg-brand-900',
+    light: 'bg-white text-brand-700 hover:bg-brand-50',
+    line: 'border border-brand-700/30 text-brand-700 hover:bg-brand-50',
+    danger: 'bg-red-600 text-white hover:bg-red-700'
+  }[v];
+  return h('button', { ...rest, className: `inline-flex items-center justify-center gap-2 rounded-full px-5 py-2.5 text-sm font-semibold transition hover:-translate-y-0.5 disabled:pointer-events-none disabled:opacity-40 ${tone} ${className}` });
+};
+const Badge = ({ s }) => h('span', { className: 'rounded-full px-2.5 py-1 text-xs font-semibold whitespace-nowrap ' + TONE[s] }, STATUS[s]);
+const Title = ({ t, sub }) => h('div', { className: 'mb-8' }, h('h1', { className: 'text-3xl font-extrabold tracking-tight text-brand-900 md:text-4xl' }, t), sub && h('p', { className: 'mt-2 text-ink/65' }, sub));
+const Head = ({ t, sub }) => h('div', { className: 'mb-8' }, h('h2', { className: 'text-3xl font-extrabold tracking-tight text-brand-900' }, t), sub && h('p', { className: 'mt-2 text-ink/65' }, sub));
+const Panel = ({ className = '', children }) => h('aside', { className: 'rounded-3xl bg-brand-700 p-7 text-white ' + className }, children);
+const Stat = ({ label, value }) => h('div', { className: 'rounded-2xl border border-brand-200 bg-white p-5' }, h('p', { className: 'text-sm text-ink/60' }, label), h('p', { className: 'mt-2 text-2xl font-extrabold text-brand-900' }, value));
+const Field = ({ label, wide, children }) => h('label', { className: 'block ' + (wide ? 'sm:col-span-2' : '') }, h('span', { className: 'mb-2 block text-sm font-semibold' }, label), children);
+const Block = ({ title, sub, children }) => h('section', null, h('h2', { className: 'mb-1 text-lg font-bold text-brand-900' }, title), sub && h('p', { className: 'mb-4 text-sm text-ink/60' }, sub), h('div', { className: 'space-y-3' }, children));
+const Empty = ({ t }) => h('p', { className: 'rounded-2xl border border-dashed border-brand-200 p-8 text-center text-sm text-ink/60' }, t);
+const inp = 'w-full rounded-xl border border-brand-200 bg-white px-4 py-3 outline-none focus:border-brand-500 focus:ring-2 focus:ring-brand-500/20';
+const row = (a, b) => h('div', { className: 'flex justify-between gap-4' }, h('dt', { className: 'text-white/75' }, a), h('dd', { className: 'font-semibold' }, b));
+const Check = ({ items }) => h('ul', { className: 'mt-5 space-y-3 text-sm' }, items.map(t =>
+  h('li', { key: t, className: 'flex gap-3' }, h('span', { className: 'mt-0.5 grid h-5 w-5 shrink-0 place-items-center rounded-full bg-brand-500' }, h(Icon, { n: 'check', size: 12 })), t)));
+const Modal = ({ onClose, wide, children }) => h('div', { className: 'fixed inset-0 z-50 flex items-center justify-center bg-brand-900/40 p-5', onClick: onClose },
+  h('div', { role: 'dialog', 'aria-modal': 'true', onClick: e => e.stopPropagation(), className: 'max-h-[90vh] w-full overflow-y-auto rounded-3xl bg-white p-7 shadow-2xl ' + (wide ? 'max-w-2xl' : 'max-w-md') }, children));
+const Reasons = ({ list, value, onPick, other, setOther }) => h('div', null,
+  h('div', { className: 'mt-5 space-y-2' }, list.map(r => h('label', { key: r, className: 'flex cursor-pointer items-center gap-3 rounded-xl border p-3 text-sm ' + (value === r ? 'border-brand-500 bg-brand-50' : 'border-brand-200') },
+    h('input', { type: 'radio', name: 'reason', checked: value === r, onChange: () => onPick(r), className: 'accent-brand-700' }), r))),
+  value === 'Khác' && h('input', { className: inp + ' mt-3', value: other, onChange: e => setOther(e.target.value), placeholder: 'Ghi rõ lý do', autoFocus: true }));
+
+const Stepper = ({ s, dark }) => {
+  const idx = FLOW.indexOf(s);
+  const off = dark ? 'bg-white/15 text-white/70' : 'bg-brand-100 text-brand-600';
+  const n = FLOW_LABELS.length;
+  return h('div', { className: 'mt-5' },
+    h('div', { className: 'flex items-center' }, FLOW_LABELS.map((l, i) => h(React.Fragment, { key: l },
+      h('span', { className: 'grid h-7 w-7 shrink-0 place-items-center rounded-full text-[11px] font-bold ' + (i <= idx ? 'bg-brand-500 text-white' : off) }, i < idx ? h(Icon, { n: 'check', size: 12 }) : i + 1),
+      i < n - 1 && h('span', { className: 'h-0.5 flex-1 ' + (i < idx ? 'bg-brand-500' : dark ? 'bg-white/15' : 'bg-brand-100') })))),
+    h('div', { className: 'mt-2 flex justify-between gap-1 text-[10px] leading-tight ' + (dark ? 'text-white/70' : 'text-ink/60') }, FLOW_LABELS.map(l => h('span', { key: l, className: 'max-w-[64px] text-center' }, l))));
+};
+
+/* ---------- Trang chủ, dịch vụ, cách hoạt động, CTV ---------- */
+const Tracker = () => h('div', { className: 'rise rounded-3xl bg-white p-5 shadow-xl shadow-brand-900/10' },
+  h('div', { className: 'rounded-2xl bg-brand-700 p-6 text-white' },
+    h('p', { className: 'text-xs uppercase tracking-wider text-brand-200' }, 'Theo dõi tiến độ'),
+    h('p', { className: 'mt-1 text-xl font-bold' }, 'Từ lúc đặt đến khi hoàn thành'),
+    h('div', { className: 'mt-5 rounded-xl bg-white/10 p-4' },
+      h('p', { className: 'text-sm font-semibold' }, 'QV-1003 · Cửa hàng sneaker'),
+      h('p', { className: 'text-xs text-white/70' }, 'Size 42 · Quận 1'),
+      h(Stepper, { s: 'progress', dark: true }))),
+  h('ul', { className: 'mt-4 space-y-2 text-sm' }, [['Thanh toán đã xác nhận', 'Xong', 'text-emerald-700'], ['Cộng tác viên đang xếp hàng', 'Đang thực hiện', 'text-brand-600'], ['Bàn giao kết quả', 'Chờ', 'text-ink/50']].map(([t, s, c]) =>
+    h('li', { key: t, className: 'flex justify-between rounded-xl bg-brand-50 px-4 py-3' }, h('span', { className: 'font-medium' }, t), h('span', { className: 'font-semibold ' + c }, s)))));
+
+const Home = ({ go }) => h('div', null,
+  h('section', { className: 'bg-brand-50' },
+    h('div', { className: 'mx-auto grid max-w-6xl items-center gap-12 px-5 py-16 md:grid-cols-2 md:py-24' },
+      h('div', { className: 'rise' },
+        h('p', { className: 'text-sm font-bold uppercase tracking-wider text-brand-500' }, 'Nền tảng xếp hàng thuê'),
+        h('h1', { className: 'mt-4 text-4xl font-extrabold leading-tight text-brand-900 md:text-5xl' }, 'Bạn chọn điều mình thích, QIVO lo phần chờ đợi!'),
+        h('p', { className: 'mt-5 max-w-md text-lg leading-relaxed text-ink/70' }, 'Concert, quán ăn đông khách, sản phẩm giới hạn hay thủ tục hành chính, cộng tác viên của QIVO sẽ xếp hàng thay bạn.'),
+        h('div', { className: 'mt-8 flex flex-wrap gap-3' },
+          h(Btn, { onClick: () => go('book') }, 'Đặt dịch vụ', h(Icon, { n: 'arrow', size: 16 })),
+          h(Btn, { v: 'line', onClick: () => go('how') }, 'Cách hoạt động')),
+        h('div', { className: 'mt-10' },
+          h('p', { className: 'text-sm font-semibold text-ink/60' }, 'QIVO hoạt động theo 3 bước'),
+          h('div', { className: 'mt-3 grid gap-3 sm:grid-cols-3' }, [['01', 'Gửi yêu cầu', 'Chọn dịch vụ, địa điểm, thời gian'], ['02', 'Thanh toán & phân công', 'QIVO xác nhận và giao cho CTV'], ['03', 'Theo dõi tiến độ', 'Cập nhật đến khi hoàn thành']].map(([n, t, d]) =>
+            h('div', { key: n, className: 'rounded-2xl bg-white p-4 shadow-sm' }, h('span', { className: 'text-xs font-bold text-brand-500' }, n), h('p', { className: 'mt-1 text-sm font-bold' }, t), h('p', { className: 'mt-1 text-xs text-ink/60' }, d)))))),
+      h(Tracker))),
+  h('section', { className: 'mx-auto max-w-6xl px-5 py-16' },
+    h(Head, { t: 'Dịch vụ QIVO hỗ trợ', sub: 'Giá hiển thị trước, tính theo thời lượng xếp hàng.' }),
+    h('div', { className: 'grid gap-4 sm:grid-cols-2 lg:grid-cols-4' }, Object.entries(CATS).map(([k, c]) =>
+      h('div', { key: k, className: 'rounded-2xl border border-brand-200 p-6 transition hover:border-brand-500' },
+        h('p', { className: 'font-bold text-brand-900' }, c.label),
+        h('p', { className: 'mt-2 text-sm text-ink/65' }, c.desc),
+        h('p', { className: 'mt-6 text-sm font-semibold text-brand-600' }, 'Từ ' + fmt(calc(k, 1).fee) + ' / 1 giờ'))))),
+  h('section', { className: 'px-5 pb-16' },
+    h('div', { className: 'mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-6 rounded-3xl bg-brand-700 p-8 text-white md:p-10' },
+      h('div', null,
+        h('p', { className: 'text-2xl font-extrabold' }, 'Sẵn sàng để QIVO lo phần chờ đợi?'),
+        h('p', { className: 'mt-2 text-white/75' }, 'Đặt đơn trong vài phút, theo dõi tiến độ ngay trên web.')),
+      h(Btn, { v: 'light', onClick: () => go('book') }, 'Đặt dịch vụ'))));
+
+const Services = ({ go }) => h('div', { className: 'mx-auto grid max-w-6xl gap-8 px-5 py-12 lg:grid-cols-[1.5fr_1fr]' },
+  h('div', null,
+    h(Title, { t: 'QIVO hỗ trợ những gì?', sub: 'Chọn loại dịch vụ phù hợp, giá hiển thị theo giờ trước khi đặt.' }),
+    h('div', { className: 'space-y-4' }, Object.entries(CATS).map(([k, c], i) =>
+      h('div', { key: k, className: 'flex items-center gap-5 rounded-2xl border border-brand-200 bg-white p-5 transition hover:border-brand-500' },
+        h('span', { className: 'grid h-12 w-12 shrink-0 place-items-center rounded-xl bg-brand-100 font-extrabold text-brand-700' }, '0' + (i + 1)),
+        h('div', { className: 'flex-1' }, h('p', { className: 'font-bold' }, c.label), h('p', { className: 'mt-1 text-sm text-ink/65' }, c.desc)),
+        h('p', { className: 'hidden whitespace-nowrap text-sm font-semibold text-brand-600 sm:block' }, 'Từ ' + fmt(calc(k, 1).fee) + ' / 1 giờ'))))),
+  h(Panel, { className: 'h-fit lg:sticky lg:top-24' },
+    h('p', { className: 'text-lg font-bold' }, 'Thông tin cần chuẩn bị'),
+    h(Check, { items: ['Địa điểm và khung giờ cần xếp', 'Yêu cầu đặc biệt (size, số người...)', 'Thông tin liên hệ để CTV xác nhận', 'Hình ảnh hoặc giấy tờ nếu có'] }),
+    h(Btn, { v: 'light', className: 'mt-8 w-full', onClick: () => go('book') }, 'Bắt đầu đặt dịch vụ')));
+
+const How = ({ go }) => {
+  const steps = [
+    ['Gửi yêu cầu', 'Khách chọn dịch vụ, địa điểm, thời gian và thời lượng. Báo giá hiển thị ngay, đơn ở trạng thái "Chờ thanh toán".'],
+    ['Xác nhận thanh toán', 'Phụ trách tài chính đối chiếu khoản thanh toán với mã đơn. Đơn chuyển sang "Đã thanh toán".'],
+    ['Phân công', 'Điều phối viên chọn cộng tác viên đã được xác minh và phân công đơn. Đơn chuyển sang "Đã phân công".'],
+    ['Thực hiện và bàn giao', 'CTV xếp hàng, mua và bàn giao. Khách nhận kết quả, đơn chuyển sang "Đã bàn giao".'],
+    ['Đối soát và hoàn thành', 'Phụ trách tài chính đối soát thanh toán, đơn chuyển sang "Hoàn thành".']
+  ];
+  return h('div', { className: 'mx-auto max-w-6xl px-5 py-12' },
+    h(Title, { t: 'Cách QIVO hoạt động', sub: 'Từ lúc đặt đơn đến khi hoàn thành có 5 bước, mỗi bước do một vai trò phụ trách.' }),
+    h('ol', { className: 'grid gap-5 md:grid-cols-2 lg:grid-cols-5' }, steps.map(([t, d], i) =>
+      h('li', { key: t, className: 'rounded-2xl border border-brand-200 bg-white p-5' },
+        h('span', { className: 'grid h-10 w-10 place-items-center rounded-full bg-brand-700 font-bold text-white' }, i + 1),
+        h('p', { className: 'mt-4 font-bold text-brand-900' }, t),
+        h('p', { className: 'mt-2 text-sm leading-relaxed text-ink/65' }, d)))),
+    h('div', { className: 'mt-12 grid gap-6 md:grid-cols-2' },
+      h('div', { className: 'rounded-3xl border border-brand-200 p-7' },
+        h('p', { className: 'text-lg font-bold text-brand-900' }, 'Phân chia thu nhập'),
+        h('p', { className: 'mt-3 text-sm leading-relaxed text-ink/70' }, 'Cộng tác viên nhận 35.000 VNĐ/giờ cộng 10.000 VNĐ phụ cấp di chuyển mỗi đơn. QIVO giữ phần hoa hồng mục tiêu 30%. Giá và phần chia được hiển thị rõ trước khi đặt đơn.'),
+        h('div', { className: 'mt-5 rounded-xl bg-brand-50 p-4 text-sm' }, 'Ví dụ: đơn 3 giờ có phí 165.000 VNĐ. CTV nhận 115.000 VNĐ, QIVO giữ 50.000 VNĐ.')),
+      h(Panel, null,
+        h('p', { className: 'text-lg font-bold' }, 'Bạn muốn nhận đơn?'),
+        h('p', { className: 'mt-3 text-sm leading-relaxed text-white/80' }, 'Trở thành cộng tác viên QIVO để nhận đơn xếp hàng và có thêm thu nhập linh hoạt.'),
+        h(Btn, { v: 'light', className: 'mt-6', onClick: () => go('ctv') }, 'Tìm hiểu về CTV', h(Icon, { n: 'arrow', size: 16 })))));
+};
+
+const CTVPage = ({ register, go }) => {
+  const [name, setName] = useState('');
+  const ok = isValidName(name);
+  const [err, setErr] = useState('');
+  const submitCTV = () => { if (!ok) { setErr('Họ và tên cần có ít nhất 2 từ, chỉ gồm chữ cái.'); return; } register(titleName(name)); };
+  return h('div', { className: 'mx-auto grid max-w-6xl gap-8 px-5 py-12 lg:grid-cols-[1.4fr_1fr]' },
+    h('div', null,
+      h(Title, { t: 'Trở thành cộng tác viên', sub: 'Nhận đơn xếp hàng theo thời gian rảnh của bạn.' }),
+      h(Block, { title: 'Quyền lợi' },
+        h('div', { className: 'grid gap-3 sm:grid-cols-2' }, [['Thù lao rõ ràng', '35.000 VNĐ/giờ cộng 10.000 VNĐ phụ cấp di chuyển mỗi đơn.'], ['Linh hoạt thời gian', 'Nhận đơn phù hợp với lịch của bạn.'], ['Theo dõi thu nhập', 'Xem số tiền đã nhận và dự kiến ngay trên web.'], ['Hỗ trợ rõ ràng', 'Mỗi đơn có mã, địa điểm và trạng thái cập nhật.']].map(([t, d]) =>
+          h('div', { key: t, className: 'rounded-2xl border border-brand-200 bg-white p-5' }, h('p', { className: 'font-bold text-brand-900' }, t), h('p', { className: 'mt-1 text-sm text-ink/65' }, d))))),
+      h('div', { className: 'mt-10' },
+        h(Block, { title: 'Quy định khi nhận đơn' }, h(Check, { items: ['Được xác minh trước khi nhận việc', 'Có mặt đúng giờ tại địa điểm đã phân công', 'Cập nhật trạng thái đơn thường xuyên', 'Có thể trả đơn khi có lý do chính đáng, trước khi bắt đầu thực hiện', 'Tuân thủ quy định của địa điểm xếp hàng'] })))),
+    h(Panel, { className: 'h-fit lg:sticky lg:top-24' },
+      h('p', { className: 'text-2xl font-bold' }, 'Đăng ký CTV'),
+      h('p', { className: 'mt-2 text-sm text-white/75' }, 'Nhập họ và tên để tạo tài khoản cộng tác viên. Điều phối viên sẽ xác minh trước khi phân công.'),
+      h('label', { htmlFor: 'pname', className: 'mt-6 block text-sm font-semibold' }, 'Họ và tên *'),
+      h('input', { id: 'pname', value: name, onChange: e => { setName(e.target.value); setErr(''); }, onKeyDown: e => { if (e.key === 'Enter') submitCTV(); }, placeholder: 'Ví dụ: Phạm Gia Huy', className: 'mt-2 w-full rounded-xl border border-white/20 bg-white/10 px-4 py-3 text-white placeholder-white/45 outline-none focus:border-brand-200' }),
+      err && h('p', { role: 'alert', className: 'mt-3 rounded-xl bg-white/10 px-4 py-3 text-sm font-medium text-amber-200' }, err),
+      h(Btn, { v: 'light', className: 'mt-5 w-full', onClick: submitCTV }, 'Tạo tài khoản CTV'),
+      h('p', { className: 'mt-4 text-center text-xs text-white/70' }, 'Đã có tài khoản? ', h('button', { onClick: () => go('login'), className: 'font-semibold underline' }, 'Đăng nhập')))
+  );
+};
+
+/* ---------- Đăng nhập ---------- */
+const Login = ({ login }) => {
+  const [role, setRole] = useState('customer');
+  const [name, setName] = useState('');
+  const [pass, setPass] = useState(STAFF_PASS);
+  const [err, setErr] = useState('');
+  const staff = role === 'coord' || role === 'finance';
+  const submit = () => {
+    if (!isValidName(name)) { setErr('Họ và tên cần có ít nhất 2 từ, chỉ gồm chữ cái.'); return; }
+    if (staff && pass !== STAFF_PASS) { setErr('Mật khẩu chưa đúng.'); return; }
+    setErr('');
+    login(role, titleName(name));
+  };
+  const hints = {
+    customer: 'Nhập tên để vào tài khoản khách hàng. Nếu chưa có, hệ thống tự tạo.',
+    partner: 'Nhập tên để vào tài khoản cộng tác viên. Nếu chưa có, hệ thống tự tạo.',
+    coord: 'Tài khoản nội bộ. Mật khẩu demo đã điền sẵn.',
+    finance: 'Tài khoản nội bộ. Mật khẩu demo đã điền sẵn.'
+  };
+  return h('div', { className: 'mx-auto max-w-md px-5 py-14' },
+    h(Title, { t: 'Đăng nhập', sub: 'Đây là bản demo, không cần tài khoản thật.' }),
+    h('div', { className: 'mb-6 grid grid-cols-2 gap-1 rounded-2xl bg-brand-50 p-1 sm:grid-cols-4' }, ROLE_TABS.map(([r, t]) =>
+      h('button', { key: r, onClick: () => { setRole(r); setErr(''); }, 'aria-pressed': role === r, className: 'rounded-xl px-2 py-2.5 text-sm font-semibold transition ' + (role === r ? 'bg-brand-700 text-white' : 'text-ink/70 hover:bg-white') }, t))),
+    h('div', { className: 'space-y-5 rounded-3xl border border-brand-200 bg-white p-7' },
+      h(Field, { label: 'Họ và tên *' }, h('input', { className: inp, value: name, onChange: e => { setName(e.target.value); setErr(''); }, onKeyDown: e => { if (e.key === 'Enter') submit(); }, placeholder: 'Ví dụ: Nguyễn Văn A' })),
+      staff && h(Field, { label: 'Mật khẩu *' }, h('input', { type: 'password', className: inp, value: pass, onChange: e => { setPass(e.target.value); setErr(''); }, onKeyDown: e => { if (e.key === 'Enter') submit(); } })),
+      h('p', { className: 'text-sm text-ink/60' }, hints[role]),
+      name && !isValidName(name) && h('p', { className: 'text-sm font-medium text-amber-700' }, 'Ví dụ đúng: Nguyễn Văn A (ít nhất 2 từ, chỉ gồm chữ cái).'),
+      err && h('p', { role: 'alert', className: 'rounded-xl bg-red-50 px-4 py-3 text-sm font-medium text-red-700' }, err),
+      h(Btn, { className: 'w-full', onClick: submit }, 'Đăng nhập'),
+      !staff && h('p', { className: 'text-center text-sm text-ink/60' }, 'Chưa là cộng tác viên? Đăng ký ở mục CTV.')));
+};
+
+/* ---------- Khách hàng ---------- */
+const Book = ({ db, user, addOrder, say, go }) => {
+  const [f, setF] = useState({ cat: 'concert', loc: '', start: defaultStart(), hours: '2', note: '' });
+  const set = (k, v) => setF(s => ({ ...s, [k]: v }));
+  const p = calc(f.cat, +f.hours);
+  const locOk = f.loc.trim().length >= 5;
+  const ok = locOk && f.start && new Date(f.start).getTime() > Date.now();
+  const hint = !locOk ? 'Địa điểm cần ít nhất 5 ký tự, ví dụ: Nhà hát Hòa Bình, Quận 10.' : !f.start ? 'Vui lòng chọn thời gian bắt đầu.' : 'Thời gian bắt đầu phải sau thời điểm hiện tại.';
+  const cur = ok ? 2 : (f.loc.trim() || f.start) ? 1 : 0;
+  const submit = () => {
+    const id = 'QV-' + (1001 + db.orders.length);
+    addOrder({ id, cat: f.cat, hours: +f.hours, loc: f.loc.trim(), note: f.note.trim(), start: new Date(f.start).getTime(), created: Date.now(), status: 'pending', customerId: user.id, partnerId: null, ...p });
+    say('Đã gửi yêu cầu ' + id + '. Chờ thanh toán để QIVO xác nhận.');
+    go('orders');
+  };
+  return h('div', { className: 'mx-auto max-w-6xl px-5 py-12' },
+    h(Title, { t: 'Đặt dịch vụ & nhận báo giá', sub: 'Điền thông tin xếp hàng, giá sẽ cập nhật theo thời lượng.' }),
+    h('ol', { className: 'mb-8 flex flex-wrap gap-6 text-sm font-semibold' }, ['Chọn dịch vụ', 'Nhập thông tin', 'Xác nhận'].map((t, i) =>
+      h('li', { key: t, className: 'flex items-center gap-2 ' + (i <= cur ? 'text-brand-700' : 'text-ink/40') },
+        h('span', { className: 'grid h-6 w-6 place-items-center rounded-full text-xs ' + (i <= cur ? 'bg-brand-700 text-white' : 'bg-brand-100') }, i + 1), t))),
+    h('div', { className: 'grid gap-8 lg:grid-cols-[1.4fr_1fr]' },
+      h('div', { className: 'rounded-3xl border border-brand-200 bg-white p-6 md:p-8' },
+        h('p', { className: 'mb-3 text-sm font-semibold' }, 'Loại dịch vụ'),
+        h('div', { className: 'grid gap-3 sm:grid-cols-2' }, Object.entries(CATS).map(([k, c]) =>
+          h('button', { key: k, type: 'button', 'aria-pressed': f.cat === k, onClick: () => set('cat', k), className: 'rounded-2xl border p-4 text-left transition ' + (f.cat === k ? 'border-brand-500 bg-brand-50 ring-2 ring-brand-500/25' : 'border-brand-200 hover:border-brand-500') },
+            h('span', { className: 'block font-bold' }, c.label), h('span', { className: 'mt-1 block text-sm text-ink/60' }, c.desc)))),
+        h('div', { className: 'mt-8 grid gap-5 sm:grid-cols-2' },
+          h(Field, { label: 'Địa điểm xếp hàng', wide: true }, h('input', { className: inp, value: f.loc, onChange: e => set('loc', e.target.value), placeholder: 'Ví dụ: Nhà hát Hòa Bình, Quận 10' })),
+          h(Field, { label: 'Ngày và giờ bắt đầu' }, h('input', { type: 'datetime-local', min: nowLocal(), className: inp, value: f.start, onChange: e => set('start', e.target.value) })),
+          h(Field, { label: 'Thời lượng xếp hàng' }, h('select', { className: inp, value: f.hours, onChange: e => set('hours', e.target.value) }, [1, 2, 3, 4].map(n => h('option', { key: n, value: n }, n + ' giờ')))),
+          h(Field, { label: 'Yêu cầu đặc biệt', wide: true }, h('textarea', { rows: 3, className: inp, value: f.note, onChange: e => set('note', e.target.value), placeholder: 'Ví dụ: Xếp gần cửa vào, size 42...' })))),
+      h(Panel, { className: 'h-fit lg:sticky lg:top-24' },
+        h('p', { className: 'text-sm text-white/75' }, 'Báo giá dự kiến'),
+        h('p', { className: 'mt-1 text-4xl font-extrabold' }, fmt(p.fee)),
+        h('p', { className: 'mt-2 text-sm text-brand-200' }, CATS[f.cat].label + ' · ' + f.hours + ' giờ'),
+        h('dl', { className: 'mt-6 space-y-3 border-t border-white/15 pt-5 text-sm' }, row('Cộng tác viên nhận', fmt(p.payout)), row('Hoa hồng QIVO (30%)', fmt(p.qivo))),
+        h(Btn, { v: 'light', className: 'mt-8 w-full', disabled: !ok, onClick: submit }, 'Gửi yêu cầu'),
+        !ok && h('p', { className: 'mt-3 text-sm font-semibold text-amber-200' }, hint))));
+};
+
+const Orders = ({ db, user, cancelOrder, say, go }) => {
+  const list = newest(db.orders.filter(o => o.customerId === user.id));
+  const [cid, setCid] = useState(null);
+  const [reason, setReason] = useState(CANCEL_REASONS[0]);
+  const [other, setOther] = useState('');
+  const target = cid && db.orders.find(o => o.id === cid);
+  const finalReason = reason === 'Khác' ? (other.trim() || 'Khác') : reason;
+  const confirm = () => { cancelOrder(cid, finalReason); say('Đã hủy ' + cid + '. Lý do: ' + finalReason); setCid(null); setReason(CANCEL_REASONS[0]); setOther(''); };
+  return h('div', { className: 'mx-auto max-w-6xl px-5 py-12' },
+    h(Title, { t: 'Theo dõi yêu cầu', sub: 'Trạng thái cập nhật từ QIVO và cộng tác viên.' }),
+    !list.length
+      ? h('div', { className: 'rounded-2xl border border-dashed border-brand-200 p-12 text-center' }, h('p', { className: 'text-ink/60' }, 'Bạn chưa có yêu cầu nào.'), h(Btn, { className: 'mt-5', onClick: () => go('book') }, 'Đặt dịch vụ đầu tiên'))
+      : h('div', { className: 'grid gap-5 md:grid-cols-2' }, list.map(o => {
+        const partner = db.users.find(u => u.id === o.partnerId);
+        const active = !['cancelled', 'incident'].includes(o.status);
+        return h('article', { key: o.id, className: 'rounded-3xl border border-brand-200 bg-white p-6' },
+          h('div', { className: 'flex items-start justify-between gap-4' },
+            h('div', null, h('p', { className: 'font-mono text-xs font-bold text-brand-500' }, o.id), h('p', { className: 'mt-1 font-bold' }, CATS[o.cat].label)),
+            h(Badge, { s: o.status })),
+          h('p', { className: 'mt-3 flex items-center gap-1.5 text-sm text-ink/70' }, h(Icon, { n: 'pin', size: 14 }), o.loc + ' · ' + when(o.start)),
+          h('p', { className: 'mt-1 text-sm text-ink/60' }, 'CTV: ' + (partner ? partner.name : 'Đang chờ phân công')),
+          active && h(Stepper, { s: o.status }),
+          o.releaseReason && o.status === 'paid' && h('p', { className: 'mt-4 rounded-xl bg-amber-50 px-4 py-3 text-sm text-amber-800' }, 'CTV trước đã trả đơn (' + o.releaseReason + '). QIVO đang phân công lại.'),
+          o.status === 'incident' && h('p', { className: 'mt-4 rounded-xl bg-red-50 px-4 py-3 text-sm text-red-700' }, 'Đơn đang được QIVO xử lý sự cố. Chúng tôi sẽ thông báo khi có cập nhật.'),
+          o.status === 'cancelled' && h('p', { className: 'mt-4 rounded-xl bg-red-50 px-4 py-3 text-sm text-red-700' }, 'Lý do hủy: ' + (o.cancelReason || 'Chưa ghi lý do')),
+          h('div', { className: 'mt-6 flex items-center justify-between border-t border-brand-100 pt-4' },
+            h('span', { className: 'font-extrabold text-brand-700' }, fmt(o.fee)),
+            ['pending', 'paid', 'accepted'].includes(o.status) && h(Btn, { v: 'line', className: '!px-4 !py-2 text-xs', onClick: () => setCid(o.id) }, 'Hủy đơn')));
+      })),
+    target && h(Modal, { onClose: () => setCid(null) },
+      h('h3', { className: 'text-xl font-extrabold text-brand-900' }, 'Hủy đơn ' + target.id),
+      h('p', { className: 'mt-2 text-sm text-ink/65' }, 'Vui lòng chọn lý do hủy để QIVO và cộng tác viên nắm thông tin.'),
+      h(Reasons, { list: CANCEL_REASONS, value: reason, onPick: setReason, other, setOther }),
+      h('div', { className: 'mt-6 flex justify-end gap-3' },
+        h(Btn, { v: 'line', onClick: () => setCid(null) }, 'Không hủy nữa'),
+        h(Btn, { v: 'danger', disabled: reason === 'Khác' && !other.trim(), onClick: confirm }, 'Xác nhận hủy'))));
+};
+
+/* ---------- Cộng tác viên ---------- */
+const Job = ({ o, who, action }) => h('div', { className: 'flex flex-col gap-4 rounded-2xl border border-brand-200 bg-white p-5 sm:flex-row sm:items-center' },
+  h('div', { className: 'flex-1' },
+    h('p', { className: 'font-mono text-xs font-bold text-brand-500' }, o.id + ' · ' + CATS[o.cat].label),
+    h('p', { className: 'mt-1 font-semibold' }, o.loc),
+    h('p', { className: 'mt-1 text-sm font-semibold text-brand-700' }, 'Khách: ' + who),
+    h('p', { className: 'mt-1 text-sm text-ink/60' }, when(o.start) + ' · ' + o.hours + ' giờ' + (o.note ? ' · ' + o.note : '')),
+    o.status === 'cancelled' && h('p', { className: 'mt-1 text-sm text-red-700' }, 'Lý do hủy: ' + (o.cancelReason || 'Chưa ghi lý do'))),
+  h('div', { className: 'flex items-center gap-4 sm:flex-col sm:items-end' }, h('span', { className: 'font-extrabold text-brand-700' }, fmt(o.payout)), action));
+
+const PartnerPage = ({ db, user, setStatus, say, releaseOrder }) => {
+  const [relId, setRelId] = useState(null);
+  const [why, setWhy] = useState(RELEASE_REASONS[0]);
+  const [other, setOther] = useState('');
+  const waiting = newest(db.orders.filter(o => o.status === 'paid'));
+  const mine = newest(db.orders.filter(o => o.partnerId === user.id && ['accepted', 'progress', 'delivered', 'incident'].includes(o.status)));
+  const done = newest(db.orders.filter(o => o.partnerId === user.id && ['completed', 'cancelled'].includes(o.status)));
+  const earned = db.orders.filter(o => o.partnerId === user.id && o.status === 'completed').reduce((a, o) => a + o.payout, 0);
+  const expected = mine.filter(o => o.status !== 'incident').reduce((a, o) => a + o.payout, 0);
+  const cname = id => { const u = db.users.find(x => x.id === id); return u ? u.name : '—'; };
+  const target = relId && db.orders.find(o => o.id === relId);
+  const finalWhy = why === 'Khác' ? (other.trim() || 'Khác') : why;
+  const confirmRelease = () => { releaseOrder(relId, finalWhy); say('Đã trả đơn ' + relId + '. Điều phối viên sẽ phân công lại.'); setRelId(null); setWhy(RELEASE_REASONS[0]); setOther(''); };
+  const begin = o => { setStatus(o.id, 'progress'); say('Đã bắt đầu thực hiện ' + o.id); };
+  const deliver = o => { setStatus(o.id, 'delivered'); say('Đã bàn giao ' + o.id + '. Chờ phụ trách tài chính đối soát.'); };
+  const actionFor = o => {
+    if (o.status === 'accepted') return h('div', { className: 'flex flex-wrap gap-2' },
+      h(Btn, { className: '!px-3 !py-1.5 text-xs', onClick: () => begin(o) }, 'Bắt đầu thực hiện'),
+      h(Btn, { v: 'line', className: '!px-3 !py-1.5 text-xs', onClick: () => setRelId(o.id) }, 'Trả đơn'));
+    if (o.status === 'progress') return h(Btn, { className: '!px-3 !py-1.5 text-xs', onClick: () => deliver(o) }, 'Đã mua & bàn giao');
+    if (o.status === 'delivered') return h('span', { className: 'text-xs text-ink/60' }, 'Chờ đối soát');
+    return h('span', { className: 'text-xs text-red-700' }, 'Đang xử lý sự cố');
+  };
+  return h('div', { className: 'mx-auto max-w-6xl px-5 py-12' },
+    h(Title, { t: 'Cộng tác viên', sub: 'Nhận việc được phân công, cập nhật tiến độ và theo dõi thu nhập.' }),
+    h('div', { className: 'grid gap-8 lg:grid-cols-[1.5fr_1fr]' },
+      h('div', { className: 'space-y-10' },
+        h('div', { className: 'grid gap-4 sm:grid-cols-3' }, h(Stat, { label: 'Thu nhập đã nhận', value: fmt(earned) }), h(Stat, { label: 'Dự kiến đang làm', value: fmt(expected) }), h(Stat, { label: 'Đơn chờ phân công', value: waiting.length })),
+        h(Block, { title: 'Công việc của tôi', sub: 'Trả đơn chỉ được phép khi chưa bắt đầu thực hiện.' }, mine.length
+          ? mine.map(o => h(Job, { key: o.id, o, who: cname(o.customerId), action: actionFor(o) }))
+          : h(Empty, { t: 'Bạn chưa có công việc nào được phân công.' })),
+        h(Block, { title: 'Đơn chờ phân công', sub: 'Điều phối viên sẽ phân công cộng tác viên đã xác minh.' }, waiting.length
+          ? waiting.slice(0, 6).map(o => h(Job, { key: o.id, o, who: cname(o.customerId), action: h('span', { className: 'text-xs text-ink/50' }, 'Chờ điều phối') }))
+          : h(Empty, { t: 'Hiện chưa có đơn chờ phân công.' })),
+        h(Block, { title: 'Lịch sử đơn' }, done.length
+          ? done.map(o => h(Job, { key: o.id, o, who: cname(o.customerId), action: h(Badge, { s: o.status }) }))
+          : h(Empty, { t: 'Chưa có lịch sử.' }))),
+      h(Panel, { className: 'h-fit lg:sticky lg:top-24' },
+        h('p', { className: 'text-lg font-bold' }, 'Quyền và trách nhiệm'),
+        h(Check, { items: ['Nhận việc do điều phối viên phân công', 'Bắt đầu, cập nhật và báo bàn giao đơn của mình', 'Trả đơn khi có lý do chính đáng, trước khi bắt đầu', 'Không tự ứng tiền ngoài phạm vi đã thỏa thuận'] }),
+        h('p', { className: 'mt-6 rounded-xl bg-white/10 p-4 text-sm' }, 'Thù lao 35.000 VNĐ/giờ cộng 10.000 VNĐ phụ cấp di chuyển mỗi đơn. QIVO giữ 30% hoa hồng mục tiêu.'))),
+    target && h(Modal, { onClose: () => setRelId(null) },
+      h('h3', { className: 'text-xl font-extrabold text-brand-900' }, 'Trả đơn ' + target.id),
+      h('p', { className: 'mt-2 text-sm text-ink/65' }, 'Đơn sẽ quay lại danh sách để điều phối viên phân công lại. Vui lòng ghi rõ lý do.'),
+      h(Reasons, { list: RELEASE_REASONS, value: why, onPick: setWhy, other, setOther }),
+      h('div', { className: 'mt-6 flex justify-end gap-3' },
+        h(Btn, { v: 'line', onClick: () => setRelId(null) }, 'Không trả nữa'),
+        h(Btn, { disabled: why === 'Khác' && !other.trim(), onClick: confirmRelease }, 'Xác nhận trả đơn'))));
+};
+
+/* ---------- Bảng đơn dùng chung cho điều phối và tài chính ---------- */
+const AdminTable = ({ orders, db, onView }) => h('div', { className: 'overflow-x-auto rounded-2xl border border-brand-200' },
+  h('table', { className: 'w-full min-w-[760px] text-left text-sm' },
+    h('thead', { className: 'bg-brand-50 text-ink/60' }, h('tr', null, ['Mã đơn', 'Khách hàng', 'Dịch vụ', 'CTV', 'Thời gian', 'Trạng thái', 'Doanh thu', ''].map((t, i) => h('th', { key: i, className: 'px-4 py-3 font-semibold' }, t)))),
+    h('tbody', null, orders.map(o => {
+      const p = db.users.find(u => u.id === o.partnerId);
+      const c = db.users.find(u => u.id === o.customerId);
+      return h('tr', { key: o.id, className: 'border-t border-brand-100 hover:bg-brand-50/60' },
+        h('td', { className: 'px-4 py-3 font-mono font-semibold' }, o.id),
+        h('td', { className: 'px-4 py-3' }, c ? c.name : '—'),
+        h('td', { className: 'px-4 py-3' }, CATS[o.cat].label),
+        h('td', { className: 'px-4 py-3' }, p ? p.name : 'Chưa phân công'),
+        h('td', { className: 'whitespace-nowrap px-4 py-3' }, when(o.start)),
+        h('td', { className: 'px-4 py-3' }, h(Badge, { s: o.status })),
+        h('td', { className: 'px-4 py-3 font-semibold' }, fmt(o.fee)),
+        h('td', { className: 'px-4 py-3' }, h('button', { onClick: () => onView(o.id), className: 'rounded-full border border-brand-700/30 px-3 py-1.5 text-xs font-semibold text-brand-700 hover:bg-brand-100' }, 'Chi tiết')));
+    }))));
+
+/* ---------- Điều phối viên ---------- */
+const CoordPage = ({ db, setStatus, say, setSel }) => {
+  const [picks, setPicks] = useState({});
+  const waiting = newest(db.orders.filter(o => o.status === 'paid'));
+  const live = newest(db.orders.filter(o => ['accepted', 'progress', 'incident'].includes(o.status)));
+  const verified = db.users.filter(u => u.role === 'partner');
+  const assign = o => { const pid = picks[o.id]; setStatus(o.id, 'accepted', pid); say('Đã phân công ' + o.id + ' cho ' + (db.users.find(u => u.id === pid) || {}).name); };
+  const incident = o => { setStatus(o.id, 'incident'); say('Đã ghi nhận sự cố ' + o.id); };
+  const resolve = o => { setStatus(o.id, o.partnerId ? 'progress' : 'paid'); say('Đã xử lý xong sự cố ' + o.id); };
+  return h('div', { className: 'mx-auto max-w-6xl px-5 py-12' },
+    h(Title, { t: 'Điều phối viên', sub: 'Phân công cộng tác viên cho đơn đã thanh toán và theo dõi sự cố.' }),
+    h('div', { className: 'grid gap-4 sm:grid-cols-3' },
+      h(Stat, { label: 'Chờ phân công', value: waiting.length }),
+      h(Stat, { label: 'Đang thực hiện', value: db.orders.filter(o => ['accepted', 'progress'].includes(o.status)).length }),
+      h(Stat, { label: 'Đang xử lý sự cố', value: db.orders.filter(o => o.status === 'incident').length })),
+    h('div', { className: 'mt-10 space-y-10' },
+      h(Block, { title: 'Chờ phân công', sub: 'Chỉ phân công đơn đã được phụ trách tài chính xác nhận thanh toán.' }, waiting.length
+        ? waiting.map(o => h(Job, { key: o.id, o, who: (db.users.find(u => u.id === o.customerId) || {}).name || '—',
+          action: h('div', { className: 'flex flex-col gap-2 sm:items-end' },
+            h('select', { value: picks[o.id] || '', 'aria-label': 'Chọn CTV cho ' + o.id, onChange: e => setPicks({ ...picks, [o.id]: e.target.value }), className: 'rounded-lg border border-brand-200 bg-white px-3 py-2 text-sm' },
+              h('option', { value: '' }, 'Chọn cộng tác viên'), verified.map(u => h('option', { key: u.id, value: u.id }, u.name))),
+            h(Btn, { className: '!px-4 !py-2 text-xs', disabled: !picks[o.id], onClick: () => assign(o) }, 'Phân công')) }))
+        : h(Empty, { t: 'Không có đơn nào chờ phân công.' })),
+      h(Block, { title: 'Đang thực hiện và sự cố' }, live.length
+        ? live.map(o => h(Job, { key: o.id, o, who: (db.users.find(u => u.id === o.customerId) || {}).name || '—',
+          action: h('div', { className: 'flex flex-wrap gap-2' },
+            o.status === 'incident'
+              ? h(Btn, { className: '!px-3 !py-1.5 text-xs', onClick: () => resolve(o) }, 'Đã xử lý xong')
+              : h(Btn, { v: 'danger', className: '!px-3 !py-1.5 text-xs', onClick: () => incident(o) }, 'Báo sự cố')) }))
+        : h(Empty, { t: 'Hiện không có đơn đang thực hiện.' })),
+      h(Block, { title: 'Tất cả đơn hàng', sub: '60 đơn mới nhất trong ' + db.orders.length + ' đơn.' },
+        h(AdminTable, { orders: newest(db.orders).slice(0, 60), db, onView: setSel }))));
+};
+
+/* ---------- Phụ trách tài chính ---------- */
+const FinancePage = ({ db, setStatus, say, setSel }) => {
+  const done = db.orders.filter(o => o.status === 'completed');
+  const revenue = done.reduce((a, o) => a + o.fee, 0);
+  const commission = done.reduce((a, o) => a + o.qivo, 0);
+  const pending = newest(db.orders.filter(o => o.status === 'pending'));
+  const toReconcile = newest(db.orders.filter(o => o.status === 'delivered'));
+  const days = Array.from({ length: 7 }, (_, i) => { const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - (6 - i)); return d; });
+  const daily = days.map(d => { const s = d.getTime(); return done.filter(o => o.start >= s && o.start < s + DAY).reduce((a, o) => a + o.qivo, 0); });
+  const max = Math.max(...daily, 1);
+  const cname = id => (db.users.find(u => u.id === id) || {}).name || '—';
+  const confirmPaid = o => { setStatus(o.id, 'paid'); say('Đã xác nhận thanh toán ' + o.id); };
+  const reconcile = o => { setStatus(o.id, 'completed'); say('Đã đối soát và hoàn thành ' + o.id); };
+  return h('div', { className: 'mx-auto max-w-6xl px-5 py-12' },
+    h(Title, { t: 'Phụ trách tài chính', sub: 'Xác nhận thanh toán, đối soát đơn và theo dõi doanh thu.' }),
+    h('div', { className: 'grid gap-4 sm:grid-cols-2 lg:grid-cols-3' },
+      h(Stat, { label: 'Tổng khách hàng', value: db.users.filter(u => u.role === 'customer').length }),
+      h(Stat, { label: 'Tổng cộng tác viên', value: db.users.filter(u => u.role === 'partner').length }),
+      h(Stat, { label: 'Tổng đơn hàng', value: db.orders.length }),
+      h(Stat, { label: 'Đơn hoàn thành', value: done.length }),
+      h(Stat, { label: 'Tổng phí dịch vụ', value: fmt(revenue) }),
+      h(Stat, { label: 'Doanh thu QIVO (hoa hồng)', value: fmt(commission) })),
+    h('div', { className: 'mt-10 grid gap-8 lg:grid-cols-[1fr_1.4fr]' },
+      h('div', { className: 'h-fit rounded-3xl border border-brand-200 p-6' },
+        h('p', { className: 'mb-6 font-bold text-brand-900' }, 'Doanh thu QIVO 7 ngày gần nhất'),
+        h('div', { className: 'flex h-48 items-end gap-3' }, daily.map((v, i) =>
+          h('div', { key: i, className: 'flex flex-1 flex-col items-center gap-2' },
+            h('span', { className: 'text-[11px] text-ink/55' }, v ? Math.round(v / 1000) + 'k' : ''),
+            h('div', { className: 'w-full max-w-[48px] rounded-t-lg bg-brand-500', style: { height: Math.max((v / max) * 140, 4) + 'px' } }),
+            h('span', { className: 'text-xs text-ink/60' }, days[i].getDate() + '/' + (days[i].getMonth() + 1)))))),
+      h('div', { className: 'min-w-0 space-y-8' },
+        h(Block, { title: 'Chờ xác nhận thanh toán', sub: 'Đối chiếu khoản thanh toán với mã đơn trước khi chuyển sang phân công.' }, pending.length
+          ? pending.slice(0, 6).map(o => h(Job, { key: o.id, o, who: cname(o.customerId), action: h(Btn, { className: '!px-4 !py-2 text-xs', onClick: () => confirmPaid(o) }, 'Xác nhận đã thanh toán') }))
+          : h(Empty, { t: 'Không có đơn chờ thanh toán.' })),
+        h(Block, { title: 'Chờ đối soát', sub: 'Đơn đã bàn giao, cần đối soát để hoàn thành.' }, toReconcile.length
+          ? toReconcile.slice(0, 6).map(o => h(Job, { key: o.id, o, who: cname(o.customerId), action: h(Btn, { className: '!px-4 !py-2 text-xs', onClick: () => reconcile(o) }, 'Đối soát & hoàn thành') }))
+          : h(Empty, { t: 'Không có đơn cần đối soát.' })),
+        h(Block, { title: 'Tất cả đơn hàng', sub: '60 đơn mới nhất trong ' + db.orders.length + ' đơn.' },
+          h(AdminTable, { orders: newest(db.orders).slice(0, 60), db, onView: setSel })))));
+};
+
+/* ---------- Chi tiết đơn (dùng chung) ---------- */
+const OrderDetail = ({ o, db, onClose }) => {
+  const cust = db.users.find(u => u.id === o.customerId);
+  const p = db.users.find(u => u.id === o.partnerId);
+  const info = [
+    ['Mã đơn', o.id],
+    ['Khách hàng', cust ? cust.name : '—'],
+    ['Cộng tác viên', p ? p.name : 'Chưa phân công'],
+    ['Dịch vụ', CATS[o.cat].label],
+    ['Địa điểm xếp hàng', o.loc],
+    ['Thời gian bắt đầu', when(o.start)],
+    ['Thời lượng', o.hours + ' giờ'],
+    ['Yêu cầu đặc biệt', o.note || 'Không có'],
+    ['Thời điểm đặt đơn', when(o.created)],
+    ['Trạng thái', STATUS[o.status]],
+    ...(o.status === 'cancelled' ? [['Lý do hủy', o.cancelReason || 'Chưa ghi lý do']] : []),
+    ...(o.releaseReason ? [['CTV trả đơn vì', o.releaseReason]] : [])
+  ];
+  const money = [['Phí dịch vụ khách trả', fmt(o.fee)], ['Thù lao CTV', fmt(o.payout)], ['Hoa hồng QIVO', fmt(o.qivo)]];
+  return h(Modal, { onClose, wide: true },
+    h('div', { className: 'flex items-start justify-between gap-4' },
+      h('div', null, h('p', { className: 'font-mono text-xs font-bold text-brand-500' }, o.id), h('h3', { className: 'mt-1 text-2xl font-extrabold text-brand-900' }, CATS[o.cat].label)),
+      h('button', { onClick: onClose, className: 'rounded-full border border-brand-200 px-3 py-1.5 text-sm font-semibold text-ink/70 hover:bg-brand-50' }, 'Đóng')),
+    h('div', { className: 'mt-6' }, h(Badge, { s: o.status })),
+    !['cancelled', 'incident'].includes(o.status) && h(Stepper, { s: o.status }),
+    h('dl', { className: 'mt-7 grid gap-x-6 gap-y-4 sm:grid-cols-2' }, info.map(([a, b]) =>
+      h('div', { key: a, className: a === 'Yêu cầu đặc biệt' || a === 'Địa điểm xếp hàng' || a.includes('Lý do') || a.includes('trả đơn') ? 'sm:col-span-2' : '' },
+        h('dt', { className: 'text-xs font-semibold uppercase tracking-wide text-ink/50' }, a),
+        h('dd', { className: 'mt-1 font-semibold text-ink' }, b)))),
+    h('div', { className: 'mt-7 rounded-2xl bg-brand-50 p-5' },
+      h('p', { className: 'mb-3 font-bold text-brand-900' }, 'Thanh toán và phân chia'),
+      h('dl', { className: 'space-y-2 text-sm' }, money.map(([a, b]) => h('div', { key: a, className: 'flex justify-between' }, h('dt', { className: 'text-ink/70' }, a), h('dd', { className: 'font-bold' }, b))))));
+};
+
+/* ---------- Ứng dụng ---------- */
+function App() {
+  const [db, setDb] = useState(load);
+  const [page, setPage] = useState('home');
+  const [toast, setToast] = useState('');
+  const [sel, setSel] = useState(null);
+  useEffect(() => save(db), [db]);
+  const user = db.users.find(u => u.id === db.session) || null;
+  const say = m => { setToast(m); clearTimeout(window.__qt); window.__qt = setTimeout(() => setToast(''), 2800); };
+  const go = p => { setPage(p); setSel(null); window.scrollTo({ top: 0, behavior: 'smooth' }); };
+
+  // Khách và CTV nhập tên (tự tạo nếu chưa có). Điều phối và tài chính dùng tài khoản nội bộ.
+  const login = (role, name) => {
+    let users = db.users;
+    let u = (role === 'coord' || role === 'finance')
+      ? users.find(x => x.role === role)
+      : users.find(x => x.role === role && x.name.toLowerCase() === name.toLowerCase());
+    if (!u) {
+      u = { id: (role === 'customer' ? 'c' : 'p') + Date.now(), role, name };
+      users = [...users, u];
+    } else if ((role === 'coord' || role === 'finance') && u.name !== name) {
+      // Nhân sự nội bộ: hiển thị đúng tên vừa nhập
+      users = users.map(x => x.id === u.id ? { ...x, name } : x);
+      u = { ...u, name };
+    }
+    setDb({ ...db, users, session: u.id });
+    const land = { customer: 'book', partner: 'partner', coord: 'coord', finance: 'finance' }[role];
+    go(land);
+    say('Đã đăng nhập: ' + u.name);
+  };
+  const logout = () => { setDb(d => ({ ...d, session: null })); go('home'); };
+  const setStatus = (id, status, partnerId) => setDb(d => ({ ...d, orders: d.orders.map(o => o.id === id ? { ...o, status, ...(partnerId ? { partnerId } : {}) } : o) }));
+  const releaseOrder = (id, reason) => setDb(d => ({ ...d, orders: d.orders.map(o => o.id === id ? { ...o, status: 'paid', partnerId: null, releaseReason: reason } : o) }));
+  const cancelOrder = (id, reason) => setDb(d => ({ ...d, orders: d.orders.map(o => o.id === id ? { ...o, status: 'cancelled', cancelReason: reason } : o) }));
+  const addOrder = o => setDb(d => ({ ...d, orders: [o, ...d.orders] }));
+  const reset = () => { setDb(d => ({ ...seed(), session: d.session })); say('Đã đặt lại dữ liệu demo'); };
+
+  const role = user && user.role;
+  const need = { book: 'customer', orders: 'customer', partner: 'partner', coord: 'coord', finance: 'finance' };
+  const roleLinks = {
+    customer: [['book', 'Đặt dịch vụ'], ['orders', 'Theo dõi đơn']],
+    partner: [['partner', 'Công việc']],
+    coord: [['coord', 'Điều phối']],
+    finance: [['finance', 'Tài chính']]
+  }[role] || [];
+  const links = [['home', 'Trang chủ'], ['services', 'Dịch vụ'], ['how', 'Cách hoạt động'], ['ctv', 'CTV'], ...roleLinks];
+
+  let body;
+  if (page === 'home') body = h(Home, { go });
+  else if (page === 'services') body = h(Services, { go });
+  else if (page === 'how') body = h(How, { go });
+  else if (page === 'ctv') body = h(CTVPage, { go, register: name => login('partner', name) });
+  else if (page === 'login' || (need[page] && (!user || user.role !== need[page]))) body = h(Login, { login });
+  else if (page === 'book') body = h(Book, { db, user, addOrder, say, go });
+  else if (page === 'orders') body = h(Orders, { db, user, cancelOrder, say, go });
+  else if (page === 'partner') body = h(PartnerPage, { db, user, setStatus, say, releaseOrder });
+  else if (page === 'coord') body = h(CoordPage, { db, setStatus, say, setSel });
+  else body = h(FinancePage, { db, setStatus, say, setSel });
+
+  const nav = h('header', { className: 'sticky top-0 z-40 border-b border-brand-100 bg-white/95 backdrop-blur' },
+    h('div', { className: 'mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-x-6 gap-y-3 px-5 py-3' },
+      h('button', { onClick: () => go('home'), className: 'flex items-center gap-3 text-left', 'aria-label': 'QIVO, về trang chủ' },
+        h('span', { className: 'grid h-10 w-10 place-items-center rounded-xl bg-brand-700 text-lg font-black text-white' }, 'Q'),
+        h('span', null,
+          h('span', { className: 'block text-lg font-extrabold leading-none text-brand-900' }, 'QIVO'),
+          h('span', { className: 'block text-[11px] text-ink/55' }, 'Your Time, Our Commitment'))),
+      h('nav', { className: 'flex flex-wrap gap-1' }, links.map(([k, t]) =>
+        h('button', { key: k, onClick: () => go(k), 'aria-current': page === k ? 'page' : undefined, className: 'rounded-full px-3 py-2 text-sm font-medium transition ' + (page === k ? 'bg-brand-100 text-brand-700' : 'text-ink/70 hover:bg-brand-50') }, t))),
+      user
+        ? h('div', { className: 'flex items-center gap-3 text-sm' },
+          h('span', { className: 'hidden text-ink/70 sm:inline' }, user.name),
+          h('button', { onClick: logout, className: 'flex items-center gap-1.5 rounded-full border border-brand-200 px-3 py-2 font-medium text-ink/70 hover:bg-brand-50' }, h(Icon, { n: 'logout', size: 16 }), 'Thoát'))
+        : h(Btn, { className: '!py-2', onClick: () => go('login') }, 'Đăng nhập')));
+
+  const footer = h('footer', { className: 'border-t border-brand-100 bg-brand-50' },
+    h('div', { className: 'mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4 px-5 py-8 text-sm text-ink/60' },
+      h('span', { className: 'font-bold text-brand-900' }, 'QIVO'),
+      h('span', null, 'Your Time, Our Commitment.'),
+      h('button', { onClick: reset, className: 'underline underline-offset-4 hover:text-brand-700' }, 'Đặt lại dữ liệu demo'),
+      h('span', null, '© 2026 QIVO · Bản demo')));
+
+  const current = sel && db.orders.find(o => o.id === sel);
+  return h('div', { className: 'min-h-screen bg-white' },
+    nav,
+    h('main', { key: page, className: 'rise' }, body),
+    current && h(OrderDetail, { o: current, db, onClose: () => setSel(null) }),
+    footer,
+    toast && h('div', { role: 'status', className: 'fixed bottom-6 left-1/2 z-50 -translate-x-1/2 rounded-full bg-brand-900 px-5 py-3 text-sm font-medium text-white shadow-lg' }, toast));
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(h(App));
+</script>
+</body>
+</html>
